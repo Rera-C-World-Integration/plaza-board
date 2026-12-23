@@ -1,8 +1,9 @@
-"""포스터 · 공지를 VRChat 월드가 읽는 그림으로 묶는다.  python make.py [--out site] [--previous https://…/plaza-board/] [--src 다른 폴더]
+"""포스터 · 공지 · 사진을 VRChat 월드가 읽는 그림으로 묶는다.  python make.py [--out site] [--previous https://…/plaza-board/] [--src 다른 폴더]
   posters/ + posters.csv  → 한 장(2048 x 2048)에 포스터 6장씩, 두 장까지
   notices.csv             → 한 장에 공지 6개까지
+  photos/ + photos.csv    → 한 장(2048 x 1152)에 사진 하나, 열두 장까지. 두 장부터 걸린다
   board.txt               → 월드가 먼저 읽는 목록 (칸마다 거는 때와 내리는 때, 1970년부터의 분). 날짜는 월드가 보고 걸거나 내린다
-그림 이름은 s00–s23을 돌려 쓴다: 내용이 바뀌면 다음 번호. 옛 목록을 들고 있는 사람을 위해 바로 앞의 그림도 한 번 더 남긴다."""
+그림 이름은 s00–s23(묶음) · f00–f35(사진)을 돌려 쓴다: 내용이 바뀌면 다음 번호. 옛 목록을 들고 있는 사람을 위해 바로 앞의 그림도 한 번 더 남긴다."""
 import argparse, csv, datetime as dt, hashlib, html, io, os, sys, time, urllib.request
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 sys.stdout.reconfigure(encoding='utf-8')
@@ -10,6 +11,7 @@ HERE = SRC = os.path.dirname(os.path.abspath(__file__)); FONT = os.path.join(HER
 KST = dt.timezone(dt.timedelta(hours=9)); FOREVER = 99999999
 S, COLS, ROWS, W, H = 2048, 3, 2, 668, 945          # 묶음 한 장 · 칸 · 포스터 한 장(세로 A판). 나머지는 칸 사이의 여백
 PER, POSTERS, NOTICES, POOL = COLS * ROWS, 12, 6, 24
+PW, PH, PHOTOS, PHOTO_POOL = 2048, 1152, 12, 36    # 사진 한 장(16 : 9) · 장수 · 사진 이름의 수
 INK, SUB, LINE = '#24282C', '#6E7174', '#BDB9B0'
 
 
@@ -52,17 +54,31 @@ def span(r, where):
 
 
 # ---------------------------------------------------------------- 포스터
-def posters(now):
-    d = os.path.join(SRC, 'posters'); files = sorted((f for f in os.listdir(d) if not f.startswith('.') and f != 'README.md'), key=str.lower)
-    out, seen = [], set()
-    for where, r in table('posters.csv', ('파일', '시작', '끝')):
-        if r['파일'] not in files: stop(f'{where}: posters 폴더에 {r["파일"]!r}가 없습니다 (대문자 · 소문자도 같아야 함)')
+def pictures(what, most, draw, now):
+    """그 폴더의 그림과 표를 읽는다. 표에 없는 그림은 기한 없이"""
+    d = os.path.join(SRC, what); files = sorted((f for f in os.listdir(d) if not f.startswith('.') and f != 'README.md'), key=str.lower) if os.path.isdir(d) else []
+    out, seen, kind = [], set(), {'posters': '포스터가', 'photos': '사진이'}[what]
+    for where, r in table(what + '.csv', ('파일', '시작', '끝')):
+        if r['파일'] not in files: stop(f'{where}: {what} 폴더에 {r["파일"]!r}가 없습니다 (대문자 · 소문자도 같아야 함)')
         if r['파일'] in seen: stop(f'{where}: {r["파일"]!r}가 두 번 적혀 있습니다')
         seen.add(r['파일']); out.append((r['파일'], *span(r, where)))
-    out += [(f, 0, FOREVER) for f in files if f not in seen]      # 표에 없는 그림은 기한 없이
+    out += [(f, 0, FOREVER) for f in files if f not in seen]
     out = [o for o in out if o[2] > now]
-    if len(out) > POSTERS: stop(f'포스터가 {len(out)}장입니다. 한 번에 {POSTERS}장까지입니다')
-    return [(f, a, b, fit(os.path.join(d, f), f)) for f, a, b in out]
+    if len(out) > most: stop(f'{kind} {len(out)}장입니다. 한 번에 {most}장까지입니다')
+    return [(f, a, b, draw(os.path.join(d, f), f)) for f, a, b in out]
+
+
+def posters(now): return pictures('posters', POSTERS, fit, now)
+def photos(now): return pictures('photos', PHOTOS, frame, now)
+
+
+def frame(path, name):
+    """사진 한 장. 16 : 9가 아니면 자르지 않고 검은 바탕 가운데에 (꺼진 화면과 같은 검정)"""
+    try: im = ImageOps.exif_transpose(Image.open(path)).convert('RGBA')
+    except Exception: stop(f'{name}: 그림으로 읽지 못했습니다. png나 jpg로 올려 주세요')
+    if im.width < 1600 and im.height < 900: print(f'::warning::{name}: 사진이 작아 흐릴 수 있습니다 ({im.width} x {im.height}, 1920 x 1080 이상 권장)')
+    k = im.width / im.height / (PW / PH); size = (PW, PH) if abs(k - 1) < .02 else (PW, round(PH / k)) if k > 1 else (round(PW * k), PH)
+    page = Image.new('RGBA', (PW, PH), 'black'); page.alpha_composite(im.resize(size, Image.LANCZOS) if im.size != size else im, ((PW - size[0]) // 2, (PH - size[1]) // 2)); return page.convert('RGB')
 
 
 def fit(path, name):
@@ -164,45 +180,49 @@ def get(url):
 def main():
     a = argparse.ArgumentParser(); a.add_argument('--out', default='site'); a.add_argument('--previous', default=''); a.add_argument('--src', default=HERE); a = a.parse_args()
     global SRC; SRC = a.src
-    now = int(time.time() // 60); P, N = posters(now), notices(now)
-    old, last = {}, -1                                                        # 지금 올라가 있는 번호 → 그림
+    now = int(time.time() // 60); P, N, F = posters(now), notices(now), photos(now)
+    old, last, new = {'s': {}, 'f': {}}, {'s': -1, 'f': -1}, {'s': {}, 'f': {}}      # 지금 올라가 있는 번호 → 그림 (s = 묶음, f = 사진)
     was = (get(a.previous + 'board.txt') or b'').decode('utf-8', 'replace').split('\n') if a.previous else []
     if was and was[0] == 'plaza-board 1':
         for l in was:
             t = l.split()
-            if t and t[0] in ('posters', 'notices'): old.update((int(i), get(f'{a.previous}s{int(i):02d}.jpg')) for i in t[1:])
-            if t and t[0] == 'last': last = int(t[1])
-    files, used = {i: b for i, b in old.items() if b}, []
-    def number(b):
-        nonlocal last
-        for i, o in old.items():
-            if o == b and i not in used: used.append(i); return i
+            for k, names in (('s', ('posters', 'notices')), ('f', ('photos',))):
+                if t and t[0] in names: old[k].update((int(i), get(f'{a.previous}{k}{int(i):02d}.jpg')) for i in t[1:])
+            if t and t[0] in ('last', 'lastf'): last['f' if t[0] == 'lastf' else 's'] = int(t[1])
+    files = {k: {i: b for i, b in v.items() if b} for k, v in old.items()}
+    def number(k, b):
+        for i, o in old[k].items():
+            if o == b and i not in new[k]: new[k][i] = b; return i
         while True:
-            last = (last + 1) % POOL
-            if last not in old and last not in used: used.append(last); files[last] = b; return last
-    p = [number(pack(im, 90)) for im in sheets([x[3] for x in P], '#D9D7D1')]
-    n = [number(pack(im, 95)) for im in sheets([x[3] for x in N], 'white')]
+            last[k] = (last[k] + 1) % {'s': POOL, 'f': PHOTO_POOL}[k]
+            if last[k] not in old[k] and last[k] not in new[k]: new[k][last[k]] = files[k][last[k]] = b; return last[k]
+    p = [number('s', pack(im, 90)) for im in sheets([x[3] for x in P], '#D9D7D1')]
+    n = [number('s', pack(im, 95)) for im in sheets([x[3] for x in N], 'white')]
+    f = [number('f', pack(x[3], 90)) for x in F]
     lines = ['plaza-board 1', f'grid {COLS} {ROWS} {W} {H} {S}', ' '.join(['posters', *map(str, p)]), *(f'p {x[1]} {x[2]}' for x in P),
-             ' '.join(['notices', *map(str, n)]), *(f'n {x[1]} {x[2]}' for x in N), f'last {last}', 'end']
+             ' '.join(['notices', *map(str, n)]), *(f'n {x[1]} {x[2]}' for x in N),
+             ' '.join(['photos', *map(str, f)]), *(f'f {x[1]} {x[2]}' for x in F), f'last {last["s"]}', f'lastf {last["f"]}', 'end']
     os.makedirs(a.out, exist_ok=True)
-    for i, b in files.items(): open(os.path.join(a.out, f's{i:02d}.jpg'), 'wb').write(b)
+    for k, v in files.items():
+        for i, b in v.items(): open(os.path.join(a.out, f'{k}{i:02d}.jpg'), 'wb').write(b)
     open(os.path.join(a.out, 'board.txt'), 'w', encoding='utf-8', newline='\n').write('\n'.join(lines) + '\n')
-    open(os.path.join(a.out, 'index.html'), 'w', encoding='utf-8').write(page(P, N, p, n))
-    print(f'포스터 {len(P)}장 · 공지 {len(N)}개 → 그림 {p + n}, 모두 {sum(map(len, files.values())) / 1e6:.1f} MB')
+    open(os.path.join(a.out, 'index.html'), 'w', encoding='utf-8').write(page(P, N, F, p, n, f))
+    print(f'포스터 {len(P)}장 · 공지 {len(N)}개 → 그림 {p + n}, 사진 {len(F)}장 → {f}, 모두 {sum(len(b) for v in files.values() for b in v.values()) / 1e6:.1f} MB')
 
 
 # ---------------------------------------------------------------- 미리보기 페이지
-def page(P, N, p, n):
+def page(P, N, F, p, n, f):
     def cells(rows, nums, what):
         o = ''
         for k, (name, a, b, _) in enumerate(rows):
             c, r = k % PER % COLS, k % PER // COLS; x, y = ((c + .5) * S / COLS - W / 2) / (S - W) * 100, ((r + .5) * S / ROWS - H / 2) / (S - H) * 100
             o += f'<figure data-a="{a}" data-b="{b}"><div style="background-image:url(s{nums[k // PER]:02d}.jpg);background-position:{x:.3f}% {y:.3f}%"></div><figcaption>{html.escape(name)}<br><time></time></figcaption></figure>'
         return f'<h2>{what} {len(rows)}</h2><section>{o}</section>' if rows else f'<h2>{what} 0</h2>'
+    wide = ''.join(f'<figure data-a="{x[1]}" data-b="{x[2]}"><div style="background-image:url(f{i:02d}.jpg)"></div><figcaption>{html.escape(x[0])}<br><time></time></figcaption></figure>' for x, i in zip(F, f))
     return f'''<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="robots" content="noindex"><title>한일교류플라자 게시판</title>
 <style>body{{margin:40px auto;max-width:1080px;padding:0 24px;font:15px/1.6 "Pretendard JP",Pretendard,system-ui,sans-serif;color:{INK};background:#F6F4EF}}h1{{font-size:26px;font-weight:600;margin:0}}h2{{font-size:16px;font-weight:600;margin:40px 0 12px;border-top:1px solid {LINE};padding-top:14px}}
-section{{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:24px 16px}}figure{{margin:0}}figure div{{aspect-ratio:{W}/{H};background-size:{S / W * 100:.3f}% {S / H * 100:.3f}%;background-color:#fff}}figcaption{{font-size:13px;color:{SUB};margin-top:8px;overflow-wrap:anywhere}}.off div{{opacity:.35}}</style>
-<h1>한일교류플라자 게시판</h1>{cells(P, p, '포스터')}{cells(N, n, '공지')}
+section{{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:24px 16px}}figure{{margin:0}}figure div{{aspect-ratio:{W}/{H};background-size:{S / W * 100:.3f}% {S / H * 100:.3f}%;background-color:#fff}}figcaption{{font-size:13px;color:{SUB};margin-top:8px;overflow-wrap:anywhere}}.off div{{opacity:.35}}.wide{{grid-template-columns:repeat(auto-fill,minmax(320px,1fr))}}.wide div{{aspect-ratio:16/9;background-size:cover}}</style>
+<h1>한일교류플라자 게시판</h1>{cells(P, p, '포스터')}{cells(N, n, '공지')}<h2>사진 {len(F)}</h2><section class="wide">{wide}</section>
 <script>const d=m=>new Date(m*6e4).toLocaleString('ko-KR',{{timeZone:'Asia/Seoul',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}});
 for(const f of document.querySelectorAll('figure')){{const a=+f.dataset.a,b=+f.dataset.b,t=Date.now()/6e4,on=a<=t&&t<b;f.className=on?'':'off';f.querySelector('time').textContent=(on?'':t<a?'예정 ':'끝남 ')+(a?d(a):'')+(a||b<{FOREVER}?' – ':'기한 없음')+(b<{FOREVER}?d(b):'')}}</script></html>'''
 
